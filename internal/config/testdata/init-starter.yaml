@@ -1,0 +1,35 @@
+# Outrelease configuration. Every value shown is a default.
+version: 1
+
+# initial-version: 0.1.0-rc.0
+# tag-prefix: v
+# remote: origin
+# push: true
+
+# versioning:
+#   strategy: conventional-commits
+#   increments:
+#     feat: minor
+#     fix: patch
+#     perf: patch
+#   breaking-change: major
+#   no-changes: error
+
+# changelog:
+#   path: CHANGELOG.md
+#   sections:
+#     feat: Features
+#     fix: Bug Fixes
+#     perf: Performance
+#     refactor: Refactoring
+
+# commit:
+#   message: "chore(release): {tag}"
+
+# lifecycle:
+#   preflight:
+#     - [just, check]
+#   before-changelog:
+#     - [just, release-check]
+#   after-tag:
+#     - [just, release-verify]
