@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/outelier/outrelease/internal/config"
 	"github.com/outelier/outrelease/internal/history"
+	"github.com/outelier/outrelease/internal/release"
 	"github.com/outelier/outrelease/internal/semver"
 	"github.com/outelier/outrelease/internal/testgit"
 )
@@ -412,6 +414,133 @@ func TestSemVerAndRefRangeTable(t *testing.T) {
 	})
 }
 
+func TestSetVersionReportsExactAndRejectsNonIncreasing(t *testing.T) {
+	dir := versionRepo(t, "v1.1.0")
+	before := mustGit(t, dir, "for-each-ref")
+	checkVersionPlan(t, dir, "1.2.0", "exact", "", "--set-version", "1.2.0")
+	for _, value := range []string{"1.1.0", "1.1.0+new-build", "1.0.0", "1.1.0-rc.1", "not-semver"} {
+		checkVersionError(t, dir, cli.ExitError, "--set-version", value)
+	}
+	checkVersionError(t, dir, cli.ExitUsage, "--set-version=v1.2.0")
+	if got := mustGit(t, dir, "for-each-ref"); got != before {
+		t.Fatalf("planning changed refs: %q -> %q", before, got)
+	}
+}
+
+func TestSetVersionOrdersUnfamiliarChannels(t *testing.T) {
+	dir := versionRepo(t, "v1.2.0-preview.99")
+	checkVersionError(t, dir, cli.ExitError, "--set-version", "1.2.0-nightly.100")
+	checkVersionPlan(t, dir, "1.2.0-zebra.1", "exact", "zebra", "--set-version", "1.2.0-zebra.1")
+	checkVersionPlan(t, dir, "1.2.0", "exact", "", "--promote")
+}
+
+func TestSetVersionChannelFromPrerelease(t *testing.T) {
+	checkVersionPlan(t, versionRepo(t, "v1.1.0"), "1.2.0-rc.0", "exact", "rc", "--set-version=1.2.0-rc.0")
+}
+
+func TestPrereleaseCounterAndBase(t *testing.T) {
+	dir := versionRepo(t, "v1.2.0")
+	commitFile(t, dir, "feature.txt", "feature\n", "feat: add capability")
+	checkVersionPlan(t, dir, "1.3.0-rc.0", "minor", "rc", "--prerelease", "rc")
+	mustGit(t, dir, "tag", "--no-sign", "-a", "v1.3.0-rc.0", "-m", "v1.3.0-rc.0")
+	commitFile(t, dir, "fix.txt", "fix\n", "fix: correct capability")
+	checkVersionPlan(t, dir, "1.3.0-rc.1", "exact", "rc", "--prerelease=rc")
+	checkVersionPlan(t, dir, "1.3.1-beta.0", "patch", "beta", "--prerelease", "beta")
+	for _, channel := range []string{"rc.1", "rc+meta", "01", "bad/channel"} {
+		checkVersionError(t, dir, cli.ExitUsage, "--prerelease", channel)
+	}
+}
+
+func TestPrereleaseEmptyRangeSameChannelBumps(t *testing.T) {
+	checkVersionPlan(t, versionRepo(t, "v1.3.0-rc.9+build"), "1.3.0-rc.10", "exact", "rc", "--prerelease=rc")
+}
+
+func TestPrereleaseEmptyRangeOtherBaseExitsOne(t *testing.T) {
+	checkVersionError(t, versionRepo(t, "v1.1.0"), cli.ExitError, "--prerelease", "rc")
+	dir := versionRepo(t, "v1.3.0-rc.2")
+	writeConfig(t, dir, "version: 1\nversioning:\n  no-changes: ignore\n")
+	checkVersionError(t, dir, cli.ExitError, "--prerelease", "beta")
+}
+
+func TestInitialDoesNotBypassNoChanges(t *testing.T) {
+	dir := versionRepo(t, "")
+	checkVersionError(t, dir, cli.ExitError, "--no-tag")
+	checkVersionError(t, dir, cli.ExitError, "--prerelease", "rc")
+	writeConfig(t, dir, "version: 1\nversioning:\n  no-changes: ignore\n")
+	checkVersionPlan(t, dir, "0.1.0-rc.0", "initial", "rc", "release")
+	commitFile(t, dir, "fix.txt", "fix\n", "fix: make an initial change")
+	checkVersionPlan(t, dir, "0.1.0-beta.0", "initial", "beta", "--prerelease", "beta")
+}
+
+func TestExplicitSelectorsBypassNoChanges(t *testing.T) {
+	dir := versionRepo(t, "v1.2.3")
+	for _, tt := range []struct{ increment, want string }{{"major", "2.0.0"}, {"minor", "1.3.0"}, {"patch", "1.2.4"}} {
+		checkVersionPlan(t, dir, tt.want, tt.increment, "", "release", tt.increment)
+	}
+	checkVersionPlan(t, dir, "1.2.4", "patch", "", "patch", "--no-tag")
+	checkVersionPlan(t, versionRepo(t, ""), "0.2.0", "minor", "", "minor")
+	checkVersionPlan(t, versionRepo(t, ""), "2.0.0", "exact", "", "--set-version=2.0.0")
+	unborn := initRepo(t)
+	writeConfig(t, unborn, "version: 1\n")
+	checkVersionPlan(t, unborn, "2.0.0", "exact", "", "--set-version=2.0.0")
+	checkVersionError(t, unborn, cli.ExitError, "--prerelease=rc")
+	if got := mustGit(t, unborn, "for-each-ref"); got != "" {
+		t.Fatalf("planning created refs: %s", got)
+	}
+	if code, out, _ := runCLI(t, dir, "patch"); code != cli.ExitError || out != "" {
+		t.Fatalf("patch without dry-run = %d, %q, want a non-mutating failure", code, out)
+	}
+}
+
+func TestPromoteStripsSuffixAndReportsExact(t *testing.T) {
+	checkVersionPlan(t, versionRepo(t, "v1.3.0-rc.2+build"), "1.3.0", "exact", "", "--promote")
+	checkVersionError(t, versionRepo(t, "v1.3.0"), cli.ExitError, "--promote")
+	checkVersionError(t, versionRepo(t, ""), cli.ExitError, "--promote")
+}
+
+func TestConflictingSelectorsExitTwo(t *testing.T) {
+	dir := t.TempDir()
+	for _, args := range [][]string{
+		{"major", "minor"}, {"minor", "--set-version=2.0.0"}, {"patch", "--prerelease=rc"}, {"major", "--promote"},
+		{"--set-version", "2.0.0", "--prerelease=rc"}, {"--set-version=2.0.0", "--promote"}, {"--promote", "--prerelease=rc"},
+		{"--promote", "--promote"}, {"--promote=true"}, {"--no-tag=true"}, {"patch=1"}, {"--set-version"}, {"--prerelease="}, {"--prerelease", "--promote"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) { checkVersionError(t, dir, cli.ExitUsage, args...) })
+	}
+}
+
+func versionRepo(t *testing.T, tag string) string {
+	t.Helper()
+	dir := initRepo(t)
+	writeConfig(t, dir, "version: 1\n")
+	commitFile(t, dir, "base.txt", "base\n", "chore: initialize")
+	if tag != "" {
+		mustGit(t, dir, "tag", "--no-sign", "-a", tag, "-m", tag)
+	}
+	return dir
+}
+
+func checkVersionPlan(t *testing.T, dir, version, increment, channel string, args ...string) {
+	t.Helper()
+	code, out, errOut := runCLI(t, dir, append([]string{"--dry-run", "--json"}, args...)...)
+	var plan release.Metadata
+	if code != cli.ExitOK || json.Unmarshal([]byte(out), &plan) != nil {
+		t.Fatalf("%v = %d, %q (%s); want a JSON plan", args, code, out, errOut)
+	}
+	if plan.Version != version || plan.Tag != "v"+version || plan.Increment != increment || plan.Commit != nil ||
+		plan.Prerelease != (channel != "") || channel == "" && plan.Channel != nil || channel != "" && (plan.Channel == nil || *plan.Channel != channel) {
+		t.Fatalf("%v = %s; want version %s, increment %s, channel %q, and null commit", args, out, version, increment, channel)
+	}
+}
+
+func checkVersionError(t *testing.T, dir string, want int, args ...string) {
+	t.Helper()
+	code, out, errOut := runCLI(t, dir, append([]string{"--dry-run", "--json"}, args...)...)
+	if code != want || out != "" || errOut == "" {
+		t.Fatalf("%v = %d, %q (%s); want exit %d and stderr only", args, code, out, errOut, want)
+	}
+}
+
 func TestCLIContractAndDoctor(t *testing.T) {
 	t.Run("unknown and invalid product arguments", func(t *testing.T) {
 		dir := initRepo(t)
@@ -601,15 +730,13 @@ func TestOutputAndPlanErrorPaths(t *testing.T) {
 		cfg := defaultTestConfig()
 		ctx := context.Background()
 
-		if _, err := nextMetadata(ctx, repo, cfg, "HEAD"); err == nil {
+		if _, err := nextMetadata(ctx, repo, cfg, "HEAD", release.SelectOptions{}); err == nil {
 			t.Fatal("nextMetadata() with unavailable history returned nil error")
 		}
 		if _, err := currentMetadata(ctx, repo, cfg, "HEAD"); err == nil {
 			t.Fatal("currentMetadata() with unavailable history returned nil error")
 		}
-		if _, err := taggedMetadata(ctx, repo, cfg, history.Tag{Name: "v1.0.0", Version: semver.Version{Major: 1}}); err == nil {
-			t.Fatal("taggedMetadata() with unavailable history returned nil error")
-		}
+
 	})
 
 	t.Run("invalid initial version", func(t *testing.T) {
@@ -636,9 +763,8 @@ func TestOutputAndPlanErrorPaths(t *testing.T) {
 		}
 		cfg := defaultTestConfig()
 		cfg.Versioning.Increments = map[string]string{"feat": "huge"}
-		tag := history.Tag{Name: "v1.0.0", Version: semver.Version{Major: 1}}
-		if _, err := taggedMetadata(context.Background(), repo, cfg, tag); err == nil {
-			t.Fatal("taggedMetadata() accepted an invalid configured increment")
+		if _, err := nextMetadata(t.Context(), repo, cfg, "HEAD", release.SelectOptions{}); err == nil {
+			t.Fatal("nextMetadata() accepted an invalid configured increment")
 		}
 	})
 
@@ -657,7 +783,7 @@ func TestOutputAndPlanErrorPaths(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := nextMetadata(context.Background(), repo, cfg, head); err == nil {
+		if _, err := nextMetadata(context.Background(), repo, cfg, head, release.SelectOptions{}); err == nil {
 			t.Fatal("nextMetadata() accepted an invalid configured increment")
 		}
 	})
@@ -774,16 +900,19 @@ func TestFailureSeams(t *testing.T) {
 		}
 	})
 
-	t.Run("initial inference failure", func(t *testing.T) {
-		dir := initRepo(t)
-		writeConfig(t, dir, "version: 1\n")
-		commitFile(t, dir, "one.txt", "one\n", "feat: one")
-		stub(t, &inferCommits, func([]history.Commit, map[string]string, string) (string, error) {
-			return "", errors.New("inference failed")
+	t.Run("tagged range failure does not block explicit selection", func(t *testing.T) {
+		dir := versionRepo(t, "v1.0.0")
+		commit := strings.TrimSpace(mustGit(t, dir, "rev-parse", "HEAD"))
+		stub(t, &commitRange, func(_ context.Context, _ gitx.Repository, from, to string) ([]history.Commit, error) {
+			if from != commit || to != commit {
+				t.Fatalf("range = %s..%s, want the peeled commit %s", from, to, commit)
+			}
+			return nil, errors.New("range failed")
 		})
 		if _, _, err := runApp(t, cli.Invocation{CWD: dir, Args: []string{"next"}}); err == nil {
-			t.Fatal("next returned nil error for a failed initial inference")
+			t.Fatal("next returned nil error for a failed tagged range")
 		}
+		checkVersionPlan(t, dir, "1.1.0", "minor", "", "minor")
 	})
 }
 

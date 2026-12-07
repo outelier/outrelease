@@ -5,6 +5,7 @@ package semver
 import (
 	"fmt"
 	"math"
+	"math/big"
 	"strconv"
 	"strings"
 )
@@ -123,6 +124,36 @@ func Next(v Version, kind string) (Version, error) {
 	default:
 		return Version{}, fmt.Errorf("semver: unknown increment %q", kind)
 	}
+}
+
+// Base returns the version without prerelease or build identifiers.
+func (v Version) Base() Version {
+	v.Pre, v.Build = nil, nil
+	return v
+}
+
+// ValidChannel reports whether s is a single valid SemVer prerelease identifier.
+func ValidChannel(s string) bool {
+	return validIdentifier(s) && (len(s) == 1 || s[0] != '0' || !isNumeric(s))
+}
+
+// IncrementPrerelease appends .0 to a channel-only prerelease or increments
+// its numeric counter. Other prerelease shapes have no channel counter.
+func (v Version) IncrementPrerelease() (Version, error) {
+	base := v.Base()
+	switch len(v.Pre) {
+	case 1:
+		base.Pre = []string{v.Pre[0], "0"}
+	case 2:
+		if !isNumeric(v.Pre[1]) || v.Pre[1] == "" {
+			return Version{}, fmt.Errorf("semver: %s has no numeric prerelease counter", v)
+		}
+		counter, _ := new(big.Int).SetString(v.Pre[1], 10)
+		base.Pre = []string{v.Pre[0], counter.Add(counter, big.NewInt(1)).String()}
+	default:
+		return Version{}, fmt.Errorf("semver: %s has no channel counter", v)
+	}
+	return base, nil
 }
 
 func parseNumber(s string) (uint64, error) {

@@ -6,6 +6,27 @@ import (
 	"testing"
 )
 
+func TestValidChannel(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		want bool
+	}{
+		{"rc", true}, {"release-candidate", true}, {"0", true}, {"12", true}, {"01rc", true},
+		{"", false}, {"01", false}, {"rc.0", false}, {"rc+build", false},
+	} {
+		if got := ValidChannel(tt.name); got != tt.want {
+			t.Errorf("ValidChannel(%q) = %t, want %t", tt.name, got, tt.want)
+		}
+	}
+}
+
+func TestIncrementPrereleaseRejectsEmptyCounter(t *testing.T) {
+	v := Version{Major: 1, Pre: []string{"rc", ""}}
+	if _, err := v.IncrementPrerelease(); err == nil {
+		t.Fatal("IncrementPrerelease accepted an empty counter")
+	}
+}
+
 func TestParseValid(t *testing.T) {
 	t.Parallel()
 
