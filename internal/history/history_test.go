@@ -12,7 +12,15 @@ import (
 	"github.com/outelier/core/execx"
 	"github.com/outelier/core/gitx"
 	"github.com/outelier/outrelease/internal/semver"
+	"github.com/outelier/outrelease/internal/testgit"
 )
+
+func TestMain(m *testing.M) {
+	if err := testgit.IsolateRepositoryEnvironment(); err != nil {
+		panic(err)
+	}
+	m.Run()
+}
 
 func TestParseMessage(t *testing.T) {
 	t.Parallel()

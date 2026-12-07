@@ -19,7 +19,15 @@ import (
 	"github.com/outelier/outrelease/internal/config"
 	"github.com/outelier/outrelease/internal/history"
 	"github.com/outelier/outrelease/internal/semver"
+	"github.com/outelier/outrelease/internal/testgit"
 )
+
+func TestMain(m *testing.M) {
+	if err := testgit.IsolateRepositoryEnvironment(); err != nil {
+		panic(err)
+	}
+	m.Run()
+}
 
 func TestInitWritesCommentedSpecStarter(t *testing.T) {
 	dir := t.TempDir()

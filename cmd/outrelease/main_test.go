@@ -9,7 +9,16 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/outelier/outrelease/internal/testgit"
 )
+
+func TestMain(m *testing.M) {
+	if err := testgit.IsolateRepositoryEnvironment(); err != nil {
+		panic(err)
+	}
+	m.Run()
+}
 
 func TestWithRootCommand(t *testing.T) {
 	tests := []struct {
